@@ -50,7 +50,7 @@ const structured = (response: ServerResponse, name: string, id: string) =>
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(script: Script, driver: "local" | "hosted" = "local", config: { host?: string; local?: boolean } = {}) {
+async function fixture(script: Script, driver: "local" | "hosted" = "local", config: { host?: string; local?: boolean; localConcurrency?: number } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "omb-chat-local-"));
   const requests: ChatRequest[] = [];
   const server = createServer(async (request, response) => {
@@ -69,11 +69,13 @@ async function fixture(script: Script, driver: "local" | "hosted" = "local", con
   const helper = join(directory, "mcp.mjs");
   const effectsFile = join(directory, "effects.ndjson");
   writeFileSync(helper, MCP_SCRIPT);
-  const instance: ProviderInstance = await (driver === "hosted" ? GrokDriver : OpenAICompatDriver).create({
-    instanceId: randomUUID(), displayName: "Local fixture", enabled: true,
-    config: { url: `http://${config.host ?? "127.0.0.1"}:${address.port}/v1`, apiKeyEnv: "FIXTURE_CHAT_KEY", ...(config.local ? { local: true } : {}) },
-    environment: { FIXTURE_CHAT_KEY: "fixture-key" },
-  });
+  const fixtureUrl = `http://${config.host ?? "127.0.0.1"}:${address.port}/v1`;
+  // The registry decodes a saved config before create, so the fixture does too: a field decodeConfig drops never
+  // reaches the runtime.
+  const rawConfig = { url: fixtureUrl, apiKeyEnv: "FIXTURE_CHAT_KEY", ...(config.local ? { local: true } : {}), ...(config.localConcurrency !== undefined ? { localConcurrency: config.localConcurrency } : {}) };
+  const instance: ProviderInstance = driver === "hosted"
+    ? await GrokDriver.create({ instanceId: randomUUID(), displayName: "Local fixture", enabled: true, config: rawConfig, environment: { FIXTURE_CHAT_KEY: "fixture-key" } })
+    : await OpenAICompatDriver.create({ instanceId: randomUUID(), displayName: "Local fixture", enabled: true, config: OpenAICompatDriver.decodeConfig(rawConfig), environment: { FIXTURE_CHAT_KEY: "fixture-key" } });
   const recorder = recordEvents(instance.adapter);
   const threadId = randomUUID();
   const integrations: SendTurnInput["integrations"] = { custom: { audit: { command: process.execPath, args: [helper, effectsFile], env: {} } } };
@@ -292,5 +294,29 @@ describe("a local model repeating itself", () => {
     await f.start();
     expect(await f.completed()).toMatchObject({ ok: false, stopReason: "tool_error" });
     expect(f.requests).toHaveLength(2);
+  });
+});
+
+describe("a local server asked to serve more than one request at once", () => {
+  it("serves localConcurrency turns at once, once decodeConfig passes the setting through", async () => {
+    const at = 3;
+    const markers: string[] = [];
+    let inFlight = 0;
+    let allIn: () => void = () => {};
+    // The barrier is event-driven: the server holds every POST until `at` are in flight, then lets them all go. No
+    // sleeps - without the setting reaching the queue the turns serialize one at a time, the barrier never fills,
+    // and the test ends on vitest's timeout instead of passing on a timer of its own.
+    const held = new Promise<void>((resolve) => { allIn = resolve; });
+    const f = await fixture((_body, response) => {
+      markers.push("enter");
+      if (++inFlight === at) allIn();
+      void held.then(() => { markers.push("exit"); say(response, "Done."); });
+    }, "local", { localConcurrency: at });
+    const threadIds = Array.from({ length: at }, () => randomUUID());
+    const turns = threadIds.map((threadId) => f.start({ threadId }));
+    await Promise.all(threadIds.map((threadId) => f.recorder.until((event) => event.type === "turn.completed" && event.threadId === threadId)));
+    await Promise.all(turns);
+    expect(markers.slice(0, at).every((marker) => marker === "enter")).toBe(true);
+    expect(markers).toHaveLength(at * 2);
   });
 });
