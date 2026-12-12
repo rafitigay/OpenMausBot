@@ -138,6 +138,7 @@ export function servesLocalModel(config: Pick<OpenAICompatConfig, "url" | "local
 const CATALOGS = ["openai", "lmstudio", "ollama"] as const;
 export const MAX_REPLY_WAIT_MINUTES = 60;
 const isReplyWait = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MAX_REPLY_WAIT_MINUTES;
+const isLocalConcurrency = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 1;
 
 function positiveTokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
@@ -191,6 +192,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
   if (config.catalog !== undefined && !CATALOGS.includes(config.catalog as never)) throw new Error("catalog must be \"openai\", \"lmstudio\" or \"ollama\"");
   if (config.replyWaitMinutes !== undefined && !isReplyWait(config.replyWaitMinutes)) throw new Error(`replyWaitMinutes must be a whole number from 1 to ${MAX_REPLY_WAIT_MINUTES}`);
   if (config.local !== undefined && typeof config.local !== "boolean") throw new Error("local must be a boolean");
+  if (config.localConcurrency !== undefined && !isLocalConcurrency(config.localConcurrency)) throw new Error("localConcurrency must be a whole number from 1 up");
   const envUrl = ownKey ? undefined : process.env.OPENAI_COMPAT_URL;
   const inherits = !ownKey && onWorkspaceServer(config.url, envUrl);
   return {
@@ -199,6 +201,7 @@ function decodeConfig(raw: unknown): OpenAICompatConfig {
     ...(reasoningEfforts ? { reasoningEfforts } : {}),
     ...(isReplyWait(config.replyWaitMinutes) ? { replyWaitMinutes: config.replyWaitMinutes } : {}),
     ...(config.local === true ? { local: true } : {}),
+    ...(isLocalConcurrency(config.localConcurrency) ? { localConcurrency: config.localConcurrency } : {}),
     ...(config.customHeaders !== undefined ? { customHeaders: decodeCustomHeaders(config.customHeaders) } : {}),
     url: (typeof config.url === "string" && config.url ? config.url : envUrl || "https://openrouter.ai/api/v1")
       .replace(/\/+$/, ""),
