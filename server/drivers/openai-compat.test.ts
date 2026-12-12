@@ -84,6 +84,18 @@ describe("OpenAICompatDriver", () => {
     expect(cfg.apiKeyEnv).toBe("GROQ_KEY");
   });
 
+  it("passes localConcurrency through when the queue can use it", () => {
+    const cfg = OpenAICompatDriver.decodeConfig({ url: "http://127.0.0.1:8080/v1", localConcurrency: 8 });
+    expect(cfg.localConcurrency).toBe(8);
+    expect(OpenAICompatDriver.decodeConfig({ url: "http://127.0.0.1:8080/v1" }).localConcurrency).toBeUndefined();
+  });
+
+  it("refuses a localConcurrency the queue cannot use", () => {
+    for (const value of [0, -1, 2.5, "8", NaN]) {
+      expect(() => OpenAICompatDriver.decodeConfig({ url: "http://127.0.0.1:8080/v1", localConcurrency: value })).toThrow("localConcurrency must be a whole number from 1 up");
+    }
+  });
+
   it("allows an isolated connection to disable an inherited OpenRouter provider pin", () => {
     const before = process.env.OPENAI_COMPAT_PROVIDER;
     process.env.OPENAI_COMPAT_PROVIDER = "fixture-upstream";
