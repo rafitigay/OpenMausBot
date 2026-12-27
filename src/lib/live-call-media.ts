@@ -617,16 +617,25 @@ function busyText(call: LiveCallState): string {
 function iceGathered(connection: RTCPeerConnection, timeoutMs: number): Promise<void> {
   if (connection.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
-    const timeout = setTimeout(() => {
-      connection.removeEventListener("icegatheringstatechange", onState);
-      resolve();
-    }, timeoutMs);
-    function onState() {
-      if (connection.iceGatheringState !== "complete") return;
+    const timeout = setTimeout(() => done(), timeoutMs);
+    function done() {
       clearTimeout(timeout);
       connection.removeEventListener("icegatheringstatechange", onState);
+      connection.removeEventListener("icecandidate", onCandidate);
       resolve();
     }
+    function hasDirectCandidate() {
+      return (connection.localCandidates ?? []).some(
+        (c) => typeof c.candidate === "string" && c.candidate.includes("srflx"),
+      );
+    }
+    function onState() {
+      if (connection.iceGatheringState === "complete" || hasDirectCandidate()) done();
+    }
+    function onCandidate() {
+      if (hasDirectCandidate()) done();
+    }
     connection.addEventListener("icegatheringstatechange", onState);
+    connection.addEventListener("icecandidate", onCandidate);
   });
 }
