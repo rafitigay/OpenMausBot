@@ -7,15 +7,30 @@ ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/docs/package.json ./apps/docs/package.json
 COPY cloudflare/control-plane/package.json ./cloudflare/control-plane/package.json
-# package.json's `prepare` runs during install: copy the hook before install, as the Dockerfile does.
-COPY scripts/install-git-hooks.mjs ./scripts/install-git-hooks.mjs
+COPY scripts ./scripts
 RUN pnpm install --frozen-lockfile
 COPY . .
 # The native modules the bundle cannot hold (DuckDB, resvg, 1Password), staged for the runtime stage.
 RUN node scripts/prepare-duckdb.mjs
-RUN pnpm build:server && pnpm exec vite build
+RUN NODE_OPTIONS=--max-old-space-size=4096 pnpm build:server && NODE_OPTIONS=--max-old-space-size=4096 pnpm exec vite build
 
 FROM node:24.15.0-bookworm-slim
+RUN test "$(uname -m)" = x86_64 \
+    || { echo 'The Podman self-hosting image currently requires Linux x86_64.' >&2; exit 1; }
+# Chrome's Bookworm libraries (agent-browser --with-deps invokes sudo, which this
+# image does not ship) + openssh-client (engine CLIs and the VPS desktop reach
+# servers over ssh). Ported from the release Dockerfile.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl git openssh-client \
+      libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 \
+      libxcomposite1 libxcursor1 libxdamage1 libxfixes3 libxi6 libgtk-3-0 \
+      libpangocairo-1.0-0 libpango-1.0-0 libatk1.0-0 libcairo-gobject2 \
+      libcairo2 libgdk-pixbuf-2.0-0 libxrender1 libasound2 libfreetype6 \
+      libfontconfig1 libdbus-1-3 libnss3 libnss3-tools libnspr4 \
+      libatk-bridge2.0-0 libdrm2 libxkbcommon0 libatspi2.0-0 libcups2 \
+      libxshmfence1 libgbm1 fonts-noto-color-emoji fonts-noto-cjk fonts-freefont-ttf \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1001 --create-home --home-dir /data --shell /bin/bash maus
 ARG BOT_BROWSER=""
 RUN case "$BOT_BROWSER" in \
        "") ;; \
@@ -25,18 +40,23 @@ RUN case "$BOT_BROWSER" in \
          && test -x /opt/brave.com/brave/brave ;; \
        *) echo "BOT_BROWSER takes brave or nothing, not $BOT_BROWSER" >&2; exit 1 ;; \
      esac
-RUN test "$(uname -m)" = x86_64 \
-    || { echo 'The Podman self-hosting image currently requires Linux x86_64.' >&2; exit 1; }
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1001 --create-home --home-dir /data --shell /bin/bash maus
 # Only the remote client runs here. The engine and desktop containers are siblings.
 RUN curl -fsSL https://github.com/podman-container-tools/podman/releases/download/v5.8.3/podman-remote-static-linux_amd64.tar.gz -o /tmp/podman.tgz \
     && echo '8431e989a1383e4dc2582a178538b3a686160e15db9f5f2de2501a61dbf91c62  /tmp/podman.tgz' | sha256sum -c - \
     && tar -xzf /tmp/podman.tgz -C /tmp bin/podman-remote-static-linux_amd64 \
     && install -m 0755 /tmp/bin/podman-remote-static-linux_amd64 /usr/local/bin/podman \
     && rm /tmp/podman.tgz /tmp/bin/podman-remote-static-linux_amd64
+# The bots' built-in browser, ported from the release Dockerfile: pinned
+# agent-browser + a Chrome for Testing, kept outside /data (the mounted volume).
+ARG AGENT_BROWSER_VERSION=0.39.0
+RUN echo "agent-browser ${AGENT_BROWSER_VERSION}" \
+    && npm install -g --cache /tmp/npm-cache agent-browser@${AGENT_BROWSER_VERSION} --no-audit --no-fund \
+    && HOME=/opt/openmausbot-browser agent-browser install \
+    && ln -s /opt/openmausbot-browser/.agent-browser/browsers/chrome-*/chrome /opt/openmausbot-browser/chrome \
+    && native="$(readlink -f "$(command -v agent-browser)")" \
+    && case "$native" in */agent-browser/bin/agent-browser-linux-*) ;; *) echo "agent-browser is not a native binary: $native" >&2; exit 1;; esac \
+    && agent-browser --version \
+    && rm -rf /tmp/npm-cache /tmp/node-compile-cache
 WORKDIR /app
 # Install optional engine CLIs beneath the per-commit app files and drop the npm cache in the same layer.
 ARG ENGINES=""
@@ -49,6 +69,7 @@ ENV HOME=/data \
     OMB_DUCKDB_DIR=/app/duckdb \
     OMB_DATA_DIR=/data/.openmausbot \
     OMB_STATIC_DIR=/app/dist \
+    AGENT_BROWSER_EXECUTABLE_PATH=/opt/openmausbot-browser/chrome \
     OMB_PORT=8799 \
     OMB_WEBHOOK_PORT=8800 \
     NODE_ENV=production
