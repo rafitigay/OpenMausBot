@@ -265,6 +265,16 @@ stream would have posted (`openmaus.<threadId>.<seq>`), so a push and that
 notification replace each other instead of showing twice. Without one, the
 Worker uses the first 32 hex characters of SHA-256(`kind:threadId`).
 
+An installation can send a notification log UUID (v4) in the optional
+`X-OMB-Reply-Preview` header. Only paired APNs alerts of kind `done` use
+it to request a preview from the paired server. The alert identifier stays
+the same. Older relays and Cloud Admin keep the generic alert.
+
+Beside it, `X-OMB-Direct-Reply: 1` says that the alert is a bot's answer in
+its own chat. The payload then carries `directReply: true`, so that a phone can
+show the bot's picture for these alone. The header is ignored without a preview
+and for a room, and the picture never passes through the relay.
+
 **APNs.** `POST https://api.push.apple.com/3/device/<token>` (or
 `api.sandbox.push.apple.com` for a `sandbox` token) with `apns-push-type:
 alert`, `apns-priority: 10`, a 24-hour `apns-expiration`, `apns-topic` set to
