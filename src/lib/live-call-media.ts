@@ -72,6 +72,13 @@ export const MEDIA_CONNECT_TIMEOUT_MS = 20_000;
 class LiveUnsupportedError extends Error {}
 
 let audio: HTMLAudioElement | null = null;
+// coturn on the VPS (2026-12-28): STUN for reflexive candidates plus the TURN
+// relay, so calls survive networks that block the browser default STUN — a
+// host-only offer left ICE with nothing routable and the call failed.
+const LIVE_ICE_SERVERS: RTCIceServer[] = [
+  { urls: ["stun:203.161.49.222:3478", "turn:203.161.49.222:3478"], username: "voice", credential: "b5daaddba26175a29edd8b53" },
+];
+
 const defaults: LiveMediaDeps = {
   getUserMedia: (constraints) => {
     if (!globalThis.navigator?.mediaDevices?.getUserMedia) return Promise.reject(new LiveUnsupportedError(t("call.live.unsupported")));
@@ -79,7 +86,7 @@ const defaults: LiveMediaDeps = {
   },
   createPeer: () => {
     if (typeof RTCPeerConnection === "undefined") throw new LiveUnsupportedError(t("call.live.unsupported"));
-    return new RTCPeerConnection();
+    return new RTCPeerConnection({ iceServers: LIVE_ICE_SERVERS });
   },
   request: (path, init) => api(path, init),
   playRemote: async (track) => {
