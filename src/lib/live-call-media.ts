@@ -97,7 +97,7 @@ const defaults: LiveMediaDeps = {
   stopRemote: () => {
     if (audio) audio.srcObject = null;
   },
-  iceTimeoutMs: 10_000,
+  iceTimeoutMs: 5_000,
   capabilities: desktopCapabilitiesNow,
   pageMicrophone: async () => {
     try {
