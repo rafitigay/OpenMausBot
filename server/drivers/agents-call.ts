@@ -28,7 +28,7 @@ import { callRoomPlanTool, ROOM_PLAN_TOOL } from "./agents-room-plan-tool.ts";
 import { callMeetingWorkTool, MEETING_WORK_TOOL } from "./agents-meeting-work-tool.ts";
 import { callWaitTool, WAIT_TOOL_NAMES } from "./agents-wait-tools.ts"; import { callCheckBackTool, CHECK_BACK_TOOL_NAMES } from "./agents-check-back-tool.ts"; import { BOARD_TOOL_NAMES, callBoardTool } from "./agents-board-tools.ts";
 import { callBurstTool } from "./agents-burst-tool.ts";
-import { callComputerAskTool, COMPUTER_ASK_TOOL_NAMES } from "./agents-computer-ask-tool.ts";
+import { callComputerAskTool, COMPUTER_ASK_TOOL_NAMES } from "./agents-computer-ask-tool.ts"; import { callMoveAskTool, MOVE_ASK_TOOL_NAMES } from "./agents-move-ask-tool.ts";
 import { callMediaTool, MEDIA_TOOL_NAMES } from "./agents-media-tools.ts";
 import { callHostingTool, HOSTING_TOOL_NAMES } from "./agents-hosting-tools.ts";
 import { callMeetingTool, MEETING_TOOL_NAMES } from "./agents-meeting-tools.ts";
@@ -47,6 +47,8 @@ export interface ToolCallContext {
   externalRuntime: boolean;
   // Presentation only: the server still authenticates and scopes every call.
   sharedComputers: boolean;
+  /** The bot was shown the page tool of a page that sits in the reply. Absent means the card's. */
+  inlinePages?: boolean;
   client: HarnessClient;
 }
 
@@ -63,6 +65,7 @@ export function toolCallContextFromEnv(env: NodeJS.ProcessEnv, signal?: AbortSig
     threadId: env.OMB_THREAD_ID ?? "",
     externalRuntime: env.OMB_EXTERNAL_RUNTIME === "1",
     sharedComputers: profile.sharedComputers,
+    ...(profile.inlinePages ? { inlinePages: true } : {}),
     client: harnessClientFromEnv(env, signal),
   };
 }
@@ -186,7 +189,7 @@ function recallWhen(at: unknown, dateOnly: boolean): string {
 export async function callTool(called: string, input: Json, context: ToolCallContext): Promise<ToolCallResult> {
   const { name, arguments: given } = resolveAgentsCall(called, input);
   const args = dropBlankArguments(name, given);
-  const refused = outOfBounds(name, fullInputSchema(name), args);
+  const refused = outOfBounds(name, fullInputSchema(name, context.inlinePages), args);
   if (refused) return { text: refused, isError: true };
   const member = agentsCallMember(name, args);
   const { botId: BOT_ID, threadId: THREAD_ID } = context;
@@ -235,7 +238,7 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
   if (TRIGGER_TOOL_NAMES.has(name)) return callTriggerTool(name, args, context);
   if (WAIT_TOOL_NAMES.has(name)) return callWaitTool(name, args, context); if (CHECK_BACK_TOOL_NAMES.has(name)) return callCheckBackTool(args, context); if (BOARD_TOOL_NAMES.has(name)) return callBoardTool(name, args, context);
   if (name === USAGE_LIMITS_TOOL) return callUsageLimitsTool(context, args);
-  if (COMPUTER_ASK_TOOL_NAMES.has(name)) return callComputerAskTool(args, context);
+  if (COMPUTER_ASK_TOOL_NAMES.has(name)) return callComputerAskTool(args, context); if (MOVE_ASK_TOOL_NAMES.has(name)) return callMoveAskTool(args, context);
   // Second lock: with sharing off the catalog already omits these tools.
   if (SHARED_COMPUTER_TOOL_NAMES.has(name) && !context.sharedComputers) {
     return { text: "Computer sharing is turned off in this workspace. There are no shared computers to use.", isError: true };
@@ -333,6 +336,19 @@ export async function callTool(called: string, input: Json, context: ToolCallCon
     return {
       text: `Outstanding assignments of this conversation (${outstanding.length}):\n${outstanding.map((a) => `- ${assignmentLine(a)}`).join("\n")}\nEach resumes you when it settles; do not wait on them in this turn.${settled}`,
     };
+  }
+  if (name === "handoff") {
+    const action = String(args.action ?? ""), id = String(args.id ?? "").trim();
+    if (!["stop", "continue"].includes(action) || !/^[\w-]{4,64}$/.test(id)) {
+      return { text: 'handoff takes action ("stop" or "continue"), id (the assignment id from your receipt) and, for continue, follow_up.', isError: true };
+    }
+    const message = typeof args.follow_up === "string" ? args.follow_up.trim() : "";
+    const { ok, status, body: r } = await apiResponse(`/api/internal/handoffs/${encodeURIComponent(id)}/${action}`, { method: "POST", body: JSON.stringify(message ? { message } : {}) });
+    if (action === "continue") return apiAnswer(ok, status, r);
+    if (!ok) return { text: `Couldn't ${action} hand-off ${id}: ${String(r.error ?? `HTTP ${status}`).replace(/\.$/, "")}.`, isError: true };
+    if (r.outcome === "already-ended") return { text: `Hand-off ${id} had already ended (${String(r.status ?? "")}); nothing was stopped.` };
+    if (r.goesOnElsewhere) return { text: `Hand-off ${id} is stopped here and its report comes back to you as stopped, but its teammate is on another server, which can't be told to stop: what it already started there goes on. Tell the person that.` };
+    return { text: `Stopped hand-off ${id} and what it handed on. Its report comes back to you as stopped; check what it already did before handing the work on again.` };
   }
   if (name === "list_bots") {
     const r = await api(`/api/internal/agents?self=${encodeURIComponent(BOT_ID)}`);
